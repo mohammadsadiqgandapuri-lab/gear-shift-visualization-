@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Gear Train — Realistic (Fixed)</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    :root{--accent:#0b66ff}
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;max-width:1100px;margin:18px auto;padding:16px;background:#eef3fb;color:#111}
+    h1{margin:0 0 8px}
+    .card{background:#fff;padding:12px;border-radius:12px;box-shadow:0 8px 30px rgba(10,20,40,0.06);margin-bottom:12px}
+    .row{display:flex;gap:12px;flex-wrap:wrap}
+    .col{flex:1;min-width:220px}
+    label{display:block;font-weight:600;margin:6px 0}
+    input[type="number"], select{width:100%;padding:8px;border-radius:8px;border:1px solid #cfd;box-sizing:border-box}
+    button{margin-top:12px;padding:10px 14px;background:var(--accent);color:#fff;border:none;border-radius:10px;cursor:pointer}
+    button.secondary{background:#444;margin-left:8px}
+    table{width:100%;border-collapse:collapse;margin-top:8px}
+    th,td{text-align:left;padding:8px;border-bottom:1px solid #eee}
+    .muted{color:#666}
+    #gearSvg{width:100%;height:420px;border-radius:12px;background:linear-gradient(180deg,#eef6ff,#fafcff)}
+  </style>
+</head>
+<body>
+  <h1>⚙️ Gear Train — Realistic (Fixed)</h1>
+  <p class="muted">Same calculator logic — now with stable realistic SVG rendering (metallic gradients, shadows, highlights).</p>
+
+  <div class="card">
+    <div class="row">
+      <div class="col"><label>Gear module (mm)</label><input id="module" type="number" value="2" step="0.1" min="0.1"></div>
+      <div class="col"><label>Base gear teeth (integer)</label><input id="base_teeth" type="number" value="20" min="4" step="1"></div>
+    </div>
+
+    <div class="row" style="margin-top:8px">
+      <div class="col"><label>Input speed (RPM)</label><input id="input_speed" type="number" value="1000" step="1" min="0"></div>
+      <div class="col"><label>Number of gear ratios</label><input id="n_ratios" type="number" value="3" min="1" step="1"></div>
+    </div>
+
+    <div class="row" style="margin-top:10px">
+      <div class="col"><label>Tooth depth factor (fraction of radius)</label><input id="tooth_depth_factor" type="number" value="0.13" step="0.01" min="0.01" max="0.6"></div>
+      <div class="col"><label>Inter-gear spacing (mm)</label><input id="spacing" type="number" value="1.2" step="0.1" min="0.1"></div>
+    </div>
+
+    <div style="margin-top:12px">
+      <button id="generateBtn">Generate</button>
+      <button id="downloadBtn" class="secondary">Download PNG</button>
+    </div>
+
+    <div id="ratiosSection" style="margin-top:12px"></div>
+  </div>
+
+  <div id="output" class="card" style="display:none">
+    <h3>Computed Gear Train</h3>
+    <div class="row">
+      <div style="flex:1 1 640px">
+        <!-- SVG container (defs inserted by JS from defsHTML) -->
+        <svg id="gearSvg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 480" preserveAspectRatio="xMidYMid meet"></svg>
+      </div>
+
+      <div style="flex:0 1 360px">
+        <div id="summary" style="margin-bottom:8px"></div>
+        <table id="gearTable"><thead><tr><th>#</th><th>Type</th><th>Teeth</th><th>Diameter (mm)</th><th>Speed (RPM)</th></tr></thead><tbody></tbody></table>
+      </div>
+    </div>
+  </div>
+
+<script>
+/* ------------ Stable defs HTML (always re-inserted) ------------ */
+const defsHTML = `
+  <defs>
+    <filter id="ds" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="6" result="blur"/>
+      <feOffset in="blur" dx="0" dy="8" result="offsetBlur"/>
+      <feMerge><feMergeNode in="offsetBlur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="inset" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="4" result="blurA"/>
+      <feComposite in="blurA" in2="SourceAlpha" operator="arithmetic" k2="-1" k3="1" result="inner"/>
+      <feColorMatrix in="inner" type="matrix" values="0 0 0 0 0.12  0 0 0 0 0.12  0 0 0 0 0.12  0 0 0 0.8" result="innerTint"/>
+      <feComposite in="SourceGraphic" in2="innerTint" operator="over"/>
+    </filter>
+
+    <radialGradient id="metalRad" cx="30%" cy="30%" r="85%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="40%" stop-color="#dbe9ff" stop-opacity="0.9"/>
+      <stop offset="70%" stop-color="#b6c9e6" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#95a8c6" stop-opacity="0.95"/>
+    </radialGradient>
+
+    <linearGradient id="rim" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0%" stop-color="rgba(255,255,255,0.6)"/>
+      <stop offset="50%" stop-color="rgba(0,0,0,0.06)"/>
+      <stop offset="100%" stop-color="rgba(0,0,0,0.18)"/>
+    </linearGradient>
+
+    <linearGradient id="spec" x1="0" x2="1">
+      <stop offset="0%" stop-color="rgba(255,255,255,0.85)"/>
+      <stop offset="100%" stop-color="rgba(255,255,255,0.0)"/>
+    </linearGradient>
+  </defs>
+`;
+
+/* ------------ build ratio inputs ------------ */
+const ratiosSection = document.getElementById('ratiosSection');
+const nRatiosInput = document.getElementById('n_ratios');
+
+function buildRatiosInputs() {
+  const n = Math.max(1, parseInt(nRatiosInput.value || 1));
+  ratiosSection.innerHTML = '';
+  const container = document.createElement('div');
+  container.className = 'row';
+  for (let i=0;i<n;i++){
+    const col = document.createElement('div');
+    col.style.flex='1 1 160px'; col.style.minWidth='140px';
+    const label = document.createElement('label'); label.textContent = 'Ratio ' + (i+1);
+    const input = document.createElement('input'); input.type='number'; input.step='0.01'; input.min='0.01';
+    input.value = i===0 ? '1.0' : '1.5'; input.id = 'ratio_' + i;
+    col.appendChild(label); col.appendChild(input); container.appendChild(col);
+  }
+  ratiosSection.appendChild(container);
+}
+buildRatiosInputs();
+nRatiosInput.addEventListener('change', buildRatiosInputs);
+
+/* ------------ compute gear train logic (same as original) ------------ */
+function computeGearTrainValues() {
+  const module = parseFloat(document.getElementById('module').value) || 2;
+  const base_teeth = Math.max(4, Math.round(parseFloat(document.getElementById('base_teeth').value) || 20));
+  const input_speed = parseFloat(document.getElementById('input_speed').value) || 1000;
+  const n_ratios = Math.max(1, parseInt(document.getElementById('n_ratios').value) || 1);
+  const tooth_depth_factor = parseFloat(document.getElementById('tooth_depth_factor').value) || 0.13;
+  const spacing = parseFloat(document.getElementById('spacing').value) || 1.2;
+  const ratios = [];
+  for (let i=0;i<n_ratios;i++){
+    const el = document.getElementById('ratio_' + i);
+    ratios.push(parseFloat(el && el.value) || 1.0);
+  }
+
+  const teeth_list = [base_teeth];
+  const speeds = [input_speed];
+  const labels = ['Driver'];
+  for (let i=0;i<ratios.length;i++){
+    const prev = teeth_list[teeth_list.length-1];
+    let next_teeth = Math.round(prev * ratios[i]);
+    if (next_teeth < 4) next_teeth = 4;
+    teeth_list.push(next_teeth);
+    speeds.push(speeds[speeds.length-1] / ratios[i]);
+    if (i === ratios.length - 1) labels.push('Driven');
+    else if (Math.abs(ratios[i] - 1.0) < 1e-9) labels.push('Idler');
+    else labels.push('Driver');
+  }
+  const diameters = teeth_list.map(t => t * module);
+  return {module, base_teeth, input_speed, ratios, teeth_list, speeds, labels, diameters, tooth_depth_factor, spacing};
+}
+
+/* ------------ geometry helpers ------------ */
+function gearPath(cx, cy, radius_px, n_teeth, tooth_depth_px) {
+  const pts = [];
+  const step = 2 * Math.PI / n_teeth;
+  for (let i=0;i<n_teeth;i++){
+    const angle = i * step;
+    const nextAngle = (i+1) * step;
+    const midAngle = (angle + nextAngle) / 2;
+    pts.push([cx + (radius_px + tooth_depth_px) * Math.cos(angle), cy + (radius_px + tooth_depth_px) * Math.sin(angle)]);
+    pts.push([cx + (radius_px - tooth_depth_px) * Math.cos(midAngle), cy + (radius_px - tooth_depth_px) * Math.sin(midAngle)]);
+  }
+  if (pts.length === 0) return '';
+  let d = `M ${pts[0][0].toFixed(2)} ${pts[0][1].toFixed(2)}`;
+  for (let i=1;i<pts.length;i++){
+    d += ` L ${pts[i][0].toFixed(2)} ${pts[i][1].toFixed(2)}`;
+  }
+  d += ' Z';
+  return d;
+}
+
+/* ------------ rendering (robust defs insertion) ------------ */
+function renderRealisticSVG(data) {
+  if (!data) return;
+  const svg = document.getElementById('gearSvg');
+
+  // re-insert defs (always): defsHTML is a string, so put it first
+  svg.innerHTML = defsHTML;
+
+  const mmToPx = 3.2;
+  const padding = 60;
+  const totalMM = data.diameters.reduce((s,d)=> s + d, 0) + Math.max(0,data.diameters.length-1) * data.spacing;
+  const width = Math.max(1000, Math.ceil(totalMM * mmToPx) + padding*2);
+  const height = 480;
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+
+  // compute centers
+  const x_centers = []; let next_x = padding;
+  for (let i=0;i<data.diameters.length;i++){
+    const r = data.diameters[i] / 2.0;
+    x_centers.push(next_x + r * mmToPx);
+    next_x = x_centers[x_centers.length-1] + r * mmToPx + data.spacing * mmToPx;
+  }
+
+  // baseline
+  const baseline = document.createElementNS('http://www.w3.org/2000/svg','line');
+  baseline.setAttribute('x1', x_centers[0] - data.diameters[0]/2*mmToPx - 30);
+  baseline.setAttribute('y1', height*0.62);
+  baseline.setAttribute('x2', x_centers[x_centers.length-1] + data.diameters[data.diameters.length-1]/2*mmToPx + 30);
+  baseline.setAttribute('y2', height*0.62);
+  baseline.setAttribute('stroke', '#2b2b2b'); baseline.setAttribute('stroke-width','3'); baseline.setAttribute('opacity','0.9');
+  svg.appendChild(baseline);
+
+  // shadow ellipses
+  for (let i=0;i<data.diameters.length;i++){
+    const xc = x_centers[i]; const radius_px = data.diameters[i]/2*mmToPx;
+    const shadow = document.createElementNS('http://www.w3.org/2000/svg','ellipse');
+    shadow.setAttribute('cx', xc); shadow.setAttribute('cy', height*0.62 + radius_px*0.34);
+    shadow.setAttribute('rx', radius_px*1.05); shadow.setAttribute('ry', radius_px*0.32);
+    shadow.setAttribute('fill', 'rgba(20,30,40,0.18)');
+    shadow.setAttribute('filter','url(#ds)');
+    svg.appendChild(shadow);
+  }
+
+  // draw gears
+  const colors = [['#e9eef6','#cfe3ff','#9bb7e6'], ['#fff6eb','#fde8d6','#f2cda6'], ['#e8f9ee','#d7f0dd','#9fd6a8']];
+  for (let i=0;i<data.diameters.length;i++){
+    const xc = x_centers[i];
+    const radius_mm = data.diameters[i]/2.0;
+    const radius_px = radius_mm * mmToPx;
+    const tooth_depth_px = Math.max(1, data.tooth_depth_factor * radius_px);
+    const n_teeth = Math.max(4, Math.round(data.teeth_list[i]));
+
+    // gear body path
+    const pathStr = gearPath(xc, height*0.62, radius_px, n_teeth, tooth_depth_px);
+    const p = document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('d', pathStr);
+    p.setAttribute('fill', `url(#grad${i})`); // gradient id created below
+    p.setAttribute('stroke', '#222');
+    p.setAttribute('stroke-width','1');
+    p.setAttribute('filter','url(#inset)');
+    svg.appendChild(p);
+
+    // gradient for gear face
+    const defs = svg.querySelector('defs');
+    const grad = document.createElementNS('http://www.w3.org/2000/svg','radialGradient');
+    grad.setAttribute('id','grad'+i); grad.setAttribute('cx','30%'); grad.setAttribute('cy','25%'); grad.setAttribute('r','85%');
+    const s0 = document.createElementNS('http://www.w3.org/2000/svg','stop'); s0.setAttribute('offset','0%'); s0.setAttribute('stop-color', colors[i%colors.length][0]); s0.setAttribute('stop-opacity','0.98');
+    const s1 = document.createElementNS('http://www.w3.org/2000/svg','stop'); s1.setAttribute('offset','45%'); s1.setAttribute('stop-color', colors[i%colors.length][1]); s1.setAttribute('stop-opacity','0.95');
+    const s2 = document.createElementNS('http://www.w3.org/2000/svg','stop'); s2.setAttribute('offset','100%'); s2.setAttribute('stop-color', colors[i%colors.length][2]); s2.setAttribute('stop-opacity','0.95');
+    grad.appendChild(s0); grad.appendChild(s1); grad.appendChild(s2);
+    defs.appendChild(grad);
+
+    // rim overlay
+    const rim = document.createElementNS('http://www.w3.org/2000/svg','circle');
+    rim.setAttribute('cx', xc); rim.setAttribute('cy', height*0.62); rim.setAttribute('r', radius_px*0.95);
+    rim.setAttribute('fill','none'); rim.setAttribute('stroke','url(#rim)'); rim.setAttribute('stroke-width', Math.max(1, radius_px*0.08)); rim.setAttribute('opacity','0.85');
+    svg.appendChild(rim);
+
+    // hub
+    const hubGrad = document.createElementNS('http://www.w3.org/2000/svg','radialGradient');
+    hubGrad.setAttribute('id','hubg'+i); hubGrad.setAttribute('cx','35%'); hubGrad.setAttribute('cy','35%'); hubGrad.setAttribute('r','80%');
+    const hs0 = document.createElementNS('http://www.w3.org/2000/svg','stop'); hs0.setAttribute('offset','0%'); hs0.setAttribute('stop-color','#fff'); hs0.setAttribute('stop-opacity','0.95');
+    const hs1 = document.createElementNS('http://www.w3.org/2000/svg','stop'); hs1.setAttribute('offset','100%'); hs1.setAttribute('stop-color','#d2d6da'); hs1.setAttribute('stop-opacity','1');
+    hubGrad.appendChild(hs0); hubGrad.appendChild(hs1);
+    defs.appendChild(hubGrad);
+
+    const hub = document.createElementNS('http://www.w3.org/2000/svg','circle');
+    hub.setAttribute('cx', xc); hub.setAttribute('cy', height*0.62); hub.setAttribute('r', Math.max(6, radius_px*0.16));
+    hub.setAttribute('fill','url(#hubg'+i+')'); hub.setAttribute('stroke','#222'); hub.setAttribute('stroke-width','1.2');
+    svg.appendChild(hub);
+
+    // shaft mark
+    const shaft = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    shaft.setAttribute('x', (xc - radius_px*0.14).toFixed(2)); shaft.setAttribute('y', (height*0.62 - 4).toFixed(2));
+    shaft.setAttribute('width', (radius_px*0.28).toFixed(2)); shaft.setAttribute('height','8'); shaft.setAttribute('rx','3');
+    shaft.setAttribute('fill','#222'); shaft.setAttribute('opacity','0.95');
+    svg.appendChild(shaft);
+
+    // specular
+    const spec = document.createElementNS('http://www.w3.org/2000/svg','ellipse');
+    spec.setAttribute('cx', xc - radius_px*0.38); spec.setAttribute('cy', height*0.62 - radius_px*0.38);
+    spec.setAttribute('rx', radius_px*0.42); spec.setAttribute('ry', radius_px*0.14);
+    spec.setAttribute('fill','url(#spec)'); spec.setAttribute('opacity','0.6'); svg.appendChild(spec);
+
+    // label
+    const txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', xc); txt.setAttribute('y', height*0.62 + radius_px + 26); txt.setAttribute('font-size','13'); txt.setAttribute('font-weight','700'); txt.setAttribute('text-anchor','middle');
+    txt.textContent = `${data.labels[i]} • ${data.teeth_list[i]}t • ${data.diameters[i].toFixed(1)}mm`;
+    svg.appendChild(txt);
+  }
+}
+
+/* ------------ display results table & summary ------------ */
+function displayResults(data) {
+  document.getElementById('output').style.display = 'block';
+  const summary = document.getElementById('summary');
+  summary.innerHTML = `<p><strong>Base teeth:</strong> ${data.base_teeth} • <strong>Module:</strong> ${data.module} mm • <strong>Input speed:</strong> ${data.input_speed} RPM</p>`;
+  const tbody = document.querySelector('#gearTable tbody');
+  tbody.innerHTML = '';
+  for (let i=0;i<data.teeth_list.length;i++){
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${i+1}</td><td>${data.labels[i]}</td><td>${data.teeth_list[i]}</td><td>${data.diameters[i].toFixed(2)}</td><td>${data.speeds[i].toFixed(2)}</td>`;
+    tbody.appendChild(tr);
+  }
+}
+
+/* ------------ wiring ------------ */
+document.getElementById('generateBtn').addEventListener('click', ()=>{
+  const data = computeGearTrainValues();
+  if (data) {
+    renderRealisticSVG(data);
+    displayResults(data);
+  }
+});
+
+/* ------------ PNG export (includes defs and gradients) ------------ */
+document.getElementById('downloadBtn').addEventListener('click', ()=>{
+  const svgEl = document.getElementById('gearSvg');
+  const serializer = new XMLSerializer();
+  const svgStr = serializer.serializeToString(svgEl);
+  const img = new Image();
+  img.onload = function(){
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width; canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.drawImage(img,0,0);
+    canvas.toBlob(function(blob){
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'gear_train_realistic_fixed.png';
+      document.body.appendChild(a); a.click(); a.remove();
+    }, 'image/png');
+  };
+  img.onerror = function(){ alert('PNG export failed in this browser. Try latest Chrome or Edge.'); };
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgStr);
+});
+
+// auto-generate initially
+document.getElementById('generateBtn').click();
+</script>
+</body>
+</html>
